@@ -1,0 +1,30 @@
+name: Agent task
+description: A self-contained task for an autonomous agent. It is picked up when labelled agent-ready.
+labels: ['agent-ready']
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What should be true when this is done, in one or two sentences.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Definition of done
+      description: >-
+        Objective, checkable criteria. For example: "WPT test css/foo/bar.html passes", "test-web Text/input/x.html
+        added and passing", "no regressions in ctest".
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Links to the specification, WPT tests, crash logs, relevant files, or earlier attempts.
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+      description: Anything the agent must not change while doing this.
