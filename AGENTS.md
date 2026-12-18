@@ -2,9 +2,14 @@
 
 Instructions for autonomous agents working on ladystar, a fork of [Ladybird](https://github.com/LadybirdBrowser/ladybird).
 
-There is no human reviewer. A pull request merges itself when the **Ladystar gate** check passes: lint, commit
-message lint, Linux Release and Sanitizer builds with the full test suites, and an AI review. CI is the only thing
-standing between your change and `master`, so verify your work locally before you push.
+There is no human reviewer. A pull request merges itself once two things are green on its latest commit:
+
+- **Ladystar gate**, the CI check: lint, commit message lint, and Linux Release and Sanitizer builds with the full
+  test suites.
+- **Ladystar review**, a commit status posted by a reviewing agent that did not write the change, following
+  [Meta/ladystar/REVIEW.md](Meta/ladystar/REVIEW.md).
+
+Nothing else stands between your change and `master`, so verify your work locally before you push.
 
 ## The loop
 
@@ -17,13 +22,15 @@ standing between your change and `master`, so verify your work locally before yo
 4. **Commit** in upstream's style (see below), one logical change per commit, each commit building on its own.
 5. **Open a pull request** with `Fixes #N` in the body and the commands you ran with their results. Auto-merge is
    enabled for you. Do not merge by hand, and never push to `master`.
-6. **Watch CI** (`gh pr checks --watch`). If a check fails, read the log (`gh run view --log-failed`), fix it, and
-   push to the same branch. If the AI review requests changes, address every blocking item or explain in the
-   pull request why it is wrong. Do not abandon a red pull request; close it with an explanation if the approach is
-   wrong, and put what you learned in the issue.
+6. **Get it reviewed.** Start a separate reviewer agent (for example a subagent) with only the pull request number
+   and the instruction to follow `Meta/ladystar/REVIEW.md`. Never post a review of your own change. If the reviewer
+   requests changes, address every blocking item, push, and get the new commit reviewed again.
+7. **Watch CI** (`gh pr checks --watch`). If a check fails, read the log (`gh run view --log-failed`), fix it, and
+   push to the same branch (which needs a new review). Do not abandon a red pull request; close it with an
+   explanation if the approach is wrong, and put what you learned in the issue.
 
 Never weaken a check to get green: no deleting, skipping, or loosening tests, no editing expectations to match
-wrong output, no relaxing lints or CI. The AI reviewer is told to reject this.
+wrong output, no relaxing lints or CI. Reviewers are told to reject this.
 
 ## Build and test
 
@@ -88,7 +95,7 @@ specification or WPT tests when relevant.
 - The category is a library, service, or tool (`LibWeb`, `LibJS`, `AK`, `RequestServer`, `CI`, `Meta`, `Tests`);
   combine with `+` (`LibJS+LibWeb: ...`). Capitalize the first word after the colon; no trailing period; no
   `Signed-off-by`; lines at most 72 characters.
-- Keep pull requests small and focused. A large pull request is harder for the AI reviewer to verify, and a revert
+- Keep pull requests small and focused. A large pull request is harder for the reviewer to verify, and a revert
   of it costs more.
 - Never add merge commits to a pull request; rebase on `origin/master` instead. The only exception is the upstream
   sync branch `ladystar/upstream-sync`, which must stay a merge.

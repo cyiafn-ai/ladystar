@@ -2,7 +2,8 @@
 # file is what gates every merge. It reuses upstream's build-and-test.yml unchanged, so syncing with upstream keeps
 # picking up their build and test improvements without merge conflicts.
 #
-# Branch protection requires exactly one check from here: "Ladystar gate". Add or remove jobs by editing its `needs`.
+# Branch protection requires one check from here, "Ladystar gate" (add or remove jobs by editing its `needs`), plus the
+# "Ladystar review" commit status, which a reviewing agent posts with Meta/ladystar/post-review.sh.
 
 name: Ladystar CI
 
@@ -122,38 +123,10 @@ jobs:
       runner_labels: '["ubuntu-24.04"]'
       container: ${{ needs.prepare.outputs.container }}
 
-  ai-review:
-    name: AI review
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha }}
-
-      - name: Review
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REVIEW_API_KEY: ${{ secrets.LADYSTAR_REVIEW_API_KEY }}
-          REVIEW_API_BASE: ${{ vars.LADYSTAR_REVIEW_API_BASE }}
-          REVIEW_MODEL: ${{ vars.LADYSTAR_REVIEW_MODEL }}
-        run: python3 Meta/ladystar/ai_review.py
-
   gate:
     name: Ladystar gate
     if: always()
-    needs: [prepare, lint, commit-lint, build, ai-review]
+    needs: [prepare, lint, commit-lint, build]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every required job passed
