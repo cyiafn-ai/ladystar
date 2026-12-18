@@ -1,0 +1,61 @@
+# Turns on GitHub auto-merge for pull requests from trusted authors. The merge itself only happens once branch
+# protection is satisfied, i.e. once the "Ladystar gate" check (CI + AI review) passes.
+#
+# Trusted authors: the repository variable LADYSTAR_AUTOMERGE_AUTHORS (comma-separated logins). If it is unset, only
+# the repository owner's members with write access who opened the PR from a branch of this repository qualify.
+# Pull requests from forks are never auto-merged. Add the `no-automerge` label to opt a pull request out.
+
+name: Ladystar auto-merge
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enable:
+    name: Enable auto-merge
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enable or disable auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          TRUSTED: ${{ vars.LADYSTAR_AUTOMERGE_AUTHORS }}
+        run: |
+          trusted=false
+          if [ -n "$TRUSTED" ]; then
+            if echo ",${TRUSTED// /}," | grep -qi ",${AUTHOR},"; then trusted=true; fi
+          else
+            case "$AUTHOR_ASSOCIATION" in OWNER|MEMBER|COLLABORATOR) trusted=true ;; esac
+          fi
+
+          if [ "$trusted" != true ]; then
+            echo "Author ${AUTHOR} (${AUTHOR_ASSOCIATION}) is not trusted for auto-merge."
+            exit 0
+          fi
+
+          if [ "$DRAFT" = true ] || echo "$LABELS" | jq -e 'index("no-automerge")' > /dev/null; then
+            echo "Draft or labelled no-automerge; making sure auto-merge is off."
+            gh pr merge "$PR" --disable-auto || true
+            exit 0
+          fi
+
+          # Upstream syncs contain a merge commit and upstream's history, so they must be merged as a merge commit.
+          # Everything else is rebased, matching upstream's one-logical-change-per-commit history.
+          if [[ "$HEAD_REF" == ladystar/upstream-sync* ]]; then
+            method=--merge
+          else
+            method=--rebase
+          fi
+          gh pr merge "$PR" --auto "$method"

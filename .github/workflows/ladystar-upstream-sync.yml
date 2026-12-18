@@ -1,0 +1,150 @@
+# Keeps ladystar in sync with upstream Ladybird.
+#
+# Once a day, merges upstream master into a `ladystar/upstream-sync` branch and opens (or updates) a pull request.
+# That pull request goes through the normal gate and auto-merges when green. If the merge conflicts, an
+# `agent-ready` issue is filed instead, so an agent can do the merge by hand.
+#
+# Needs the LADYSTAR_BOT_TOKEN secret: a fine-grained token for this repository with Contents, Pull requests,
+# Issues and Workflows write access. GITHUB_TOKEN cannot be used, because pushes made with it cannot touch
+# .github/workflows (upstream changes those often) and pull requests opened with it do not trigger CI.
+
+name: Ladystar upstream sync
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  disable-upstream-workflows:
+    name: Disable upstream workflows
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      # Upstream's workflows need upstream's runners and secrets. Keep every non-ladystar workflow disabled,
+      # including ones that arrive with a sync.
+      - name: Disable workflows that are not ladystar's
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/${GH_REPO}/actions/workflows?per_page=100" \
+            --jq '.workflows[] | select(.state == "active") | select(.path | startswith(".github/workflows/"))
+                  | select(.path | startswith(".github/workflows/ladystar-") | not) | .id' |
+          while read -r id; do
+            echo "Disabling workflow ${id}"
+            gh api -X PUT "repos/${GH_REPO}/actions/workflows/${id}/disable" || true
+          done
+
+  sync:
+    name: Sync with upstream
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check for the bot token
+        env:
+          BOT_TOKEN: ${{ secrets.LADYSTAR_BOT_TOKEN }}
+        run: |
+          if [ -z "$BOT_TOKEN" ]; then
+            echo "::error::The LADYSTAR_BOT_TOKEN secret is not set; see the comment at the top of this workflow."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.LADYSTAR_BOT_TOKEN }}
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name "ladystar-bot"
+          git config user.email "ladystar-bot@users.noreply.github.com"
+          git remote add upstream https://github.com/LadybirdBrowser/ladybird.git
+          git fetch --quiet --no-tags upstream master
+
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "Already up to date with upstream."
+            echo "result=up-to-date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          upstream_sha=$(git rev-parse --short upstream/master)
+          count=$(git rev-list --count HEAD..upstream/master)
+          echo "upstream_sha=${upstream_sha}" >> "$GITHUB_OUTPUT"
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+
+          git checkout -B ladystar/upstream-sync
+          if git merge --no-ff --no-edit -m "Meta: Merge upstream Ladybird ${upstream_sha}" upstream/master; then
+            echo "result=merged" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "conflicts<<EOF"
+              git diff --name-only --diff-filter=U
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+            git merge --abort
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the sync pull request
+        if: steps.merge.outputs.result == 'merged'
+        env:
+          GH_TOKEN: ${{ secrets.LADYSTAR_BOT_TOKEN }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          COUNT: ${{ steps.merge.outputs.count }}
+        run: |
+          git push --force origin ladystar/upstream-sync
+          gh label create upstream-sync --color 1D76DB --description "Automated merge from upstream Ladybird" 2>/dev/null || true
+          title="Meta: Merge upstream Ladybird ${UPSTREAM_SHA}"
+          body="Merges ${COUNT} new commits from upstream Ladybird master (up to ${UPSTREAM_SHA}).
+
+          This pull request was opened automatically and merges itself once CI passes. If CI fails here,
+          the breakage came from upstream or from an interaction with ladystar's own changes; fix it on this
+          branch (do not rebase it)."
+          existing=$(gh pr list --head ladystar/upstream-sync --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "$title" --body "$body"
+          else
+            gh pr create --base master --head ladystar/upstream-sync --title "$title" --body "$body" --label upstream-sync
+          fi
+
+      - name: File an issue for the merge conflict
+        if: steps.merge.outputs.result == 'conflict'
+        env:
+          GH_TOKEN: ${{ secrets.LADYSTAR_BOT_TOKEN }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+        run: |
+          gh label create upstream-conflict --color D93F0B --description "Upstream sync needs a manual merge" 2>/dev/null || true
+          gh label create agent-ready --color 0E8A16 --description "Ready for an autonomous agent to pick up" 2>/dev/null || true
+          body="Merging upstream Ladybird (${UPSTREAM_SHA}) into master conflicts in:
+
+          \`\`\`
+          ${CONFLICTS}
+          \`\`\`
+
+          To resolve:
+          1. \`git fetch https://github.com/LadybirdBrowser/ladybird.git master\`
+          2. \`git checkout -B ladystar/upstream-sync origin/master && git merge --no-ff FETCH_HEAD\`
+          3. Resolve the conflicts, keeping ladystar's intent while adopting upstream's changes. Build and run
+             the tests that cover the conflicted files.
+          4. Commit with the title \`Meta: Merge upstream Ladybird ${UPSTREAM_SHA}\`, push the branch, and open a
+             pull request from \`ladystar/upstream-sync\`. It merges as a merge commit; never rebase it.
+
+          The AI review sees only your conflict resolution (\`git show --remerge-diff\`), so keep it minimal."
+          existing=$(gh issue list --label upstream-conflict --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --title "Meta: Resolve upstream merge conflict (${UPSTREAM_SHA})" --body "$body"
+          else
+            gh issue create --title "Meta: Resolve upstream merge conflict (${UPSTREAM_SHA})" \
+              --label upstream-conflict --label agent-ready --body "$body"
+          fi

@@ -1,0 +1,197 @@
+# Ladystar's own CI. Upstream's workflows are disabled on this fork (they need upstream's runners and secrets), so this
+# file is what gates every merge. It reuses upstream's build-and-test.yml unchanged, so syncing with upstream keeps
+# picking up their build and test improvements without merge conflicts.
+#
+# Branch protection requires exactly one check from here: "Ladystar gate". Add or remove jobs by editing its `needs`.
+
+name: Ladystar CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Merges done with GITHUB_TOKEN do not trigger `push` runs, and caches are only saved from master. Build master
+    # regularly so pull requests always start from warm caches, and so a broken master is noticed.
+    - cron: '17 */6 * * *'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      container: ${{ steps.image.outputs.container }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Follow whatever CI image upstream currently uses, so dependency bumps arrive with the upstream sync.
+      - name: Find upstream's CI image
+        id: image
+        run: |
+          image=$(grep -oE 'ghcr\.io/ladybirdbrowser/ladybird-ci:[0-9A-Za-z._-]+' .github/workflows/ci.yml | head -n1)
+          if [ -z "$image" ]; then
+            echo "::error::Could not find the CI image in .github/workflows/ci.yml"
+            exit 1
+          fi
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "container={\"image\":\"${image}\",\"options\":\"--ulimit core=1\"}" >> "$GITHUB_OUTPUT"
+          echo "Using ${image}"
+
+  lint:
+    name: Lint
+    needs: prepare
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ needs.prepare.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set Up Environment
+        uses: $/.github/actions/setup
+        with:
+          os: 'Linux'
+          arch: 'x86_64'
+          type: 'lint'
+
+      - name: Install the toolchain of the Rust GC lints
+        working-directory: Meta/RustLints
+        run: rustup toolchain install
+
+      - name: Lint
+        run: "${GITHUB_WORKSPACE}/Meta/lint-ci.sh"
+
+  commit-lint:
+    name: Commit messages
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # Only lint commits that are new to this fork. Commits that came from upstream (via the upstream sync) were
+      # already linted upstream, and the sync's merge commit is intentionally a merge.
+      - name: Lint new commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --quiet --no-tags https://github.com/LadybirdBrowser/ladybird.git master:refs/remotes/upstream/master
+          status=0
+          for sha in $(git rev-list --no-merges "${BASE_SHA}..${HEAD_SHA}" ^refs/remotes/upstream/master); do
+            git log -1 --format=%B "$sha" > "$RUNNER_TEMP/msg"
+            if ! Meta/lint-commit.sh "$RUNNER_TEMP/msg"; then
+              echo "::error::Commit ${sha} does not follow the commit message policy (see Meta/lint-commit.sh)"
+              status=1
+            fi
+          done
+          exit $status
+
+  build:
+    name: Linux ${{ matrix.build_preset }}
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build_preset: 'Release'
+            toolchain: 'GNU'
+          - build_preset: 'Sanitizer'
+            toolchain: 'Clang'
+    uses: ./.github/workflows/build-and-test.yml
+    with:
+      toolchain: ${{ matrix.toolchain }}
+      os_name: 'Linux'
+      arch: 'x86_64'
+      build_preset: ${{ matrix.build_preset }}
+      runner_labels: '["ubuntu-24.04"]'
+      container: ${{ needs.prepare.outputs.container }}
+
+  ai-review:
+    name: AI review
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Review
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REVIEW_API_KEY: ${{ secrets.LADYSTAR_REVIEW_API_KEY }}
+          REVIEW_API_BASE: ${{ vars.LADYSTAR_REVIEW_API_BASE }}
+          REVIEW_MODEL: ${{ vars.LADYSTAR_REVIEW_MODEL }}
+        run: python3 Meta/ladystar/ai_review.py
+
+  gate:
+    name: Ladystar gate
+    if: always()
+    needs: [prepare, lint, commit-lint, build, ai-review]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check that every required job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if [ "$EVENT" = "pull_request" ]; then
+            # On pull requests every job must actually run and pass; a skipped job must never count as a pass.
+            echo "$NEEDS" | jq -e 'to_entries | all(.value.result == "success")' > /dev/null
+          else
+            echo "$NEEDS" | jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")' > /dev/null
+          fi
+
+  report-broken-master:
+    name: Report broken master
+    needs: gate
+    if: failure() && github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the broken-master issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create broken-master --color B60205 --description "master is failing CI" 2>/dev/null || true
+          gh label create agent-ready --color 0E8A16 --description "Ready for an autonomous agent to pick up" 2>/dev/null || true
+          body="CI failed on master at ${GITHUB_SHA}: ${RUN_URL}
+
+          Fixing master takes priority over all other work. Find the failing job, reproduce it locally, and open a
+          pull request with the fix (or a revert of the offending commit)."
+          existing=$(gh issue list --label broken-master --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "CI: master is broken" --label broken-master --label agent-ready --body "$body"
+          fi
