@@ -7,10 +7,12 @@ maintainer who has to live with the result.
 
 ## 1. Get exactly what is new
 
-Review only what this fork adds, not code that arrived from upstream Ladybird:
+Review only what this fork adds, not code that arrived from upstream Ladybird. Use a separate worktree so you do
+not disturb anyone's work in the main checkout:
 
 ```sh
-gh pr checkout <N>
+git fetch origin pull/<N>/head:refs/review/<N>
+git worktree add --detach /tmp/review-<N> refs/review/<N> && cd /tmp/review-<N>
 sha=$(git rev-parse HEAD)
 base=$(gh pr view <N> --json baseRefOid --jq .baseRefOid)
 git fetch https://github.com/LadybirdBrowser/ladybird.git master:refs/remotes/upstream/master
@@ -23,7 +25,8 @@ for c in $(git rev-list --reverse "$base..$sha" ^refs/remotes/upstream/master); 
 done
 ```
 
-A clean upstream sync shows nothing here and can be approved as such. Read the pull request description, the
+If the clone is shallow and `rev-list` complains, deepen it (`git fetch --deepen=200 origin`). A clean upstream
+sync shows nothing here and can be approved as such. Read the pull request description, the
 linked issue, and the surrounding code for every change, not just the diff lines.
 
 ## 2. Decide
@@ -54,4 +57,6 @@ Meta/ladystar/post-review.sh <N> "$sha" approve <review-file>
 Meta/ladystar/post-review.sh <N> "$sha" request-changes <review-file>
 ```
 
-The status is pinned to the commit you reviewed. When the author pushes again, the pull request needs a new review.
+The script posts your review as a comment; the `Ladystar review status` workflow turns it into the commit status and
+the script waits until it appears. The verdict is pinned to the commit you reviewed, so when the author pushes again,
+the pull request needs a new review. Remove the worktree when you are done (`git worktree remove /tmp/review-<N>`).

@@ -1,5 +1,5 @@
 # Turns on GitHub auto-merge for pull requests from trusted authors. The merge itself only happens once branch
-# protection is satisfied, i.e. once the "Ladystar gate" check (CI + AI review) passes.
+# protection is satisfied: the "Ladystar gate" CI check and the "Ladystar review" status (Meta/ladystar/REVIEW.md).
 #
 # Trusted authors: the repository variable LADYSTAR_AUTOMERGE_AUTHORS (comma-separated logins) if it is set,
 # otherwise anyone with write access to this repository. Pull requests from forks are never auto-merged, so
