@@ -38,7 +38,8 @@ jobs:
         run: |
           gh api "repos/${GH_REPO}/actions/workflows?per_page=100" \
             --jq '.workflows[] | select(.state == "active") | select(.path | startswith(".github/workflows/"))
-                  | select(.path | startswith(".github/workflows/ladystar-") | not) | .id' |
+                  | select(.path | startswith(".github/workflows/ladystar-") | not)
+                  | select(.path != ".github/workflows/build-and-test.yml") | .id' |
           while read -r id; do
             echo "Disabling workflow ${id}"
             gh api -X PUT "repos/${GH_REPO}/actions/workflows/${id}/disable" || true
