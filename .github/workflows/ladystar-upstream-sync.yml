@@ -5,7 +5,8 @@
 # `agent-ready` issue is filed instead, so an agent can do the merge by hand.
 #
 # Needs the LADYSTAR_BOT_TOKEN secret: a fine-grained token for this repository with Contents, Pull requests,
-# Issues and Workflows write access. GITHUB_TOKEN cannot be used, because pushes made with it cannot touch
+# Issues and Workflows write access. Without it the sync is skipped (with a warning), and an agent
+# has to run the same steps by hand. GITHUB_TOKEN cannot be used, because pushes made with it cannot touch
 # .github/workflows (upstream changes those often) and pull requests opened with it do not trigger CI.
 
 name: Ladystar upstream sync
@@ -38,7 +39,8 @@ jobs:
         run: |
           gh api "repos/${GH_REPO}/actions/workflows?per_page=100" \
             --jq '.workflows[] | select(.state == "active") | select(.path | startswith(".github/workflows/"))
-                  | select(.path | startswith(".github/workflows/ladystar-") | not) | .id' |
+                  | select(.path | startswith(".github/workflows/ladystar-") | not)
+                  | select(.path != ".github/workflows/build-and-test.yml") | .id' |
           while read -r id; do
             echo "Disabling workflow ${id}"
             gh api -X PUT "repos/${GH_REPO}/actions/workflows/${id}/disable" || true
@@ -47,17 +49,24 @@ jobs:
   sync:
     name: Sync with upstream
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: write
     steps:
       - name: Check for the bot token
+        id: token
         env:
           BOT_TOKEN: ${{ secrets.LADYSTAR_BOT_TOKEN }}
         run: |
           if [ -z "$BOT_TOKEN" ]; then
-            echo "::error::The LADYSTAR_BOT_TOKEN secret is not set; see the comment at the top of this workflow."
-            exit 1
+            echo "::warning::LADYSTAR_BOT_TOKEN is not set, so the upstream sync is skipped. See the top of this workflow."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=true" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/checkout@v7.0.1
+        if: steps.token.outputs.present == 'true'
         with:
           ref: master
           fetch-depth: 0
@@ -65,6 +74,7 @@ jobs:
 
       - name: Merge upstream
         id: merge
+        if: steps.token.outputs.present == 'true'
         run: |
           git config user.name "ladystar-bot"
           git config user.email "ladystar-bot@users.noreply.github.com"
@@ -117,6 +127,17 @@ jobs:
             gh pr create --base master --head ladystar/upstream-sync --title "$title" --body "$body" --label upstream-sync
           fi
 
+      # A conflict-free merge of upstream adds nothing fork-specific to review (Meta/ladystar/REVIEW.md), so record the
+      # review status directly; only CI still has to pass. This uses GITHUB_TOKEN so the status comes from GitHub
+      # Actions, which is the only source branch protection accepts for it.
+      - name: Record the review status for the clean merge
+        if: steps.merge.outputs.result == 'merged'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/$(git rev-parse HEAD)" -f state=success \
+            -f context="Ladystar review" -f description="Clean upstream merge; nothing fork-specific to review" > /dev/null
+
       - name: File an issue for the merge conflict
         if: steps.merge.outputs.result == 'conflict'
         env:
@@ -140,7 +161,7 @@ jobs:
           4. Commit with the title \`Meta: Merge upstream Ladybird ${UPSTREAM_SHA}\`, push the branch, and open a
              pull request from \`ladystar/upstream-sync\`. It merges as a merge commit; never rebase it.
 
-          The AI review sees only your conflict resolution (\`git show --remerge-diff\`), so keep it minimal."
+          The reviewer looks only at your conflict resolution (\`git show --remerge-diff\`), so keep it minimal."
           existing=$(gh issue list --label upstream-conflict --state open --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
             gh issue edit "$existing" --title "Meta: Resolve upstream merge conflict (${UPSTREAM_SHA})" --body "$body"

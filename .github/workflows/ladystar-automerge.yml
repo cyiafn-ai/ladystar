@@ -1,9 +1,10 @@
 # Turns on GitHub auto-merge for pull requests from trusted authors. The merge itself only happens once branch
-# protection is satisfied, i.e. once the "Ladystar gate" check (CI + AI review) passes.
+# protection is satisfied: the "Ladystar gate" CI check and the "Ladystar review" status (Meta/ladystar/REVIEW.md).
 #
-# Trusted authors: the repository variable LADYSTAR_AUTOMERGE_AUTHORS (comma-separated logins). If it is unset, only
-# the repository owner's members with write access who opened the PR from a branch of this repository qualify.
-# Pull requests from forks are never auto-merged. Add the `no-automerge` label to opt a pull request out.
+# Trusted authors: the repository variable LADYSTAR_AUTOMERGE_AUTHORS (comma-separated logins) if it is set,
+# otherwise anyone with write access to this repository. Pull requests from forks are never auto-merged, so
+# strangers cannot get code merged into this public repository. Add the `no-automerge` label to opt a pull request
+# out.
 
 name: Ladystar auto-merge
 
@@ -27,7 +28,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
           AUTHOR: ${{ github.event.pull_request.user.login }}
-          AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
           DRAFT: ${{ github.event.pull_request.draft }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
@@ -37,11 +37,13 @@ jobs:
           if [ -n "$TRUSTED" ]; then
             if echo ",${TRUSTED// /}," | grep -qi ",${AUTHOR},"; then trusted=true; fi
           else
-            case "$AUTHOR_ASSOCIATION" in OWNER|MEMBER|COLLABORATOR) trusted=true ;; esac
+            # author_association is NONE for private organization members, so ask for the real permission.
+            permission=$(gh api "repos/${GH_REPO}/collaborators/${AUTHOR}/permission" --jq .permission 2>/dev/null || echo none)
+            case "$permission" in admin|maintain|write) trusted=true ;; esac
           fi
 
           if [ "$trusted" != true ]; then
-            echo "Author ${AUTHOR} (${AUTHOR_ASSOCIATION}) is not trusted for auto-merge."
+            echo "Author ${AUTHOR} is not trusted for auto-merge."
             exit 0
           fi
 
